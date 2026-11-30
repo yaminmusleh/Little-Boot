@@ -17,8 +17,37 @@ push msg ; the message we want to print is pushed onto the stack
 call print
 add sp, 2 ; stack pointer value is restored after the call to print 
 
-cli ; disable interrupts
-hlt ; it halts the CPU until the next external interrupt is received
+keyloop:
+    mov ah, 0x00
+    int 0x16                 ; wait for keypress
+
+    cmp al, 0x1B
+    je halt                  ; ESC quits
+
+    cmp al, 0x0D
+    je newline               ; Enter gets special handling
+
+    cmp al, 0x00
+    je keyloop               ; ignore extended keys
+
+    mov ah, 0x0E
+    mov bx, 0x0007
+    int 0x10                 ; echo character
+    jmp keyloop
+
+newline:
+    mov ah, 0x0E
+    mov al, 0x0D
+    mov bx, 0x0007
+    int 0x10                 ; carriage return
+
+    mov al, 0x0A
+    int 0x10                 ; line feed
+    jmp keyloop
+
+halt:
+    cli
+    hlt
 
 clearscreen:
     push bp
@@ -60,13 +89,13 @@ print:
 
     mov si, [bp+4]
     mov bh, 0x00
-    mov bl, 0x00
+    mov bl, 0x07 ; because we want to print in white color on black background
     mov ah, 0x0E
 
 .char:
     mov al, [si]
     add si, 1
-    or al, 0
+    or al, al ; check if the character is null terminator
     je .return
 
     int 0x10
@@ -78,7 +107,8 @@ print:
     pop bp
     ret
 
-msg: db "Welcome to my bootloader!", 0
+msg: db "Welcome to my Ubuntu bootloader!", 13, 10
+     db "Type something (ESC to quit): ", 0
 
 times 510-($-$$) db 0
 dw 0xAA55
