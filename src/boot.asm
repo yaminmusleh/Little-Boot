@@ -19,30 +19,30 @@ add sp, 2 ; stack pointer value is restored after the call to print
 
 keyloop:
     mov ah, 0x00
-    int 0x16                 ; wait for keypress
+    int 0x16 ; wait for keypress
 
     cmp al, 0x1B
-    je halt                  ; ESC quits
+    je halt ; ESC quits
 
     cmp al, 0x0D
-    je newline               ; Enter gets special handling
+    je newline ; Enter gets special handling
 
     cmp al, 0x00
-    je keyloop               ; ignore extended keys
+    je keyloop ; ignore extended keys
 
     mov ah, 0x0E
     mov bx, 0x0007
-    int 0x10                 ; echo character
+    int 0x10 ; echo character
     jmp keyloop
 
 newline:
     mov ah, 0x0E
     mov al, 0x0D
     mov bx, 0x0007
-    int 0x10                 ; carriage return
+    int 0x10 ; carriage return
 
     mov al, 0x0A
-    int 0x10                 ; line feed
+    int 0x10 ; line feed
     jmp keyloop
 
 halt:
