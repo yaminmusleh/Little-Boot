@@ -29,7 +29,7 @@ This is a learning project that will evolve incrementally toward a minimal opera
 - [x] 512-byte boot sector
 - [x] Boot signature (`0xAA55`)
 - [x] QEMU-based testing
-- [ ] Keyboard input
+- [x] Keyboard input
 - [ ] Second-stage bootloader
 - [ ] Disk-sector loading
 - [ ] Protected mode
