@@ -127,7 +127,7 @@ The binary is padded to 512 bytes, with the boot signature placed in the final t
 The goal is to develop this project step by step into a minimal operating system.
 
 - [x] Stage 1 — Basic boot sector
-- [ ] Stage 2 — Keyboard input
+- [x] Stage 2 — Keyboard input
 - [ ] Stage 3 — Bootloader interaction
 - [ ] Stage 4 — Disk I/O and second-stage loading
 - [ ] Stage 5 — Global Descriptor Table (GDT)
