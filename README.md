@@ -160,7 +160,7 @@ The goal is to incrementally develop this project into a minimal operating syste
 - [x] Disk I/O — Load Stage 2 from disk
 - [x] Basic shell — Keyboard input and command handling
 - [x] Multi-sector loading
-- [ ] Improved disk error handling and retries
+- [x] Improved disk error handling and retries
 - [ ] Input editing improvements
 - [ ] Global Descriptor Table (GDT)
 - [ ] Transition to 32-bit protected mode
