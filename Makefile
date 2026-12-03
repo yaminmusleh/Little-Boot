@@ -21,8 +21,8 @@ $(SIZE_INC): $(STAGE2) | build
 	@size=$$(stat -c%s $(STAGE2)); \
 	sectors=$$(( (size + 511) / 512 )); \
 	if [ "$$sectors" -lt 1 ]; then sectors=1; fi; \
-	if [ "$$sectors" -gt 17 ]; then \
-		echo "Stage 2 is too large for this loader (maximum 17 sectors)"; \
+	if [ "$$sectors" -gt 64 ]; then \
+		echo "Stage 2 exceeds the 64-sector limit"; \
 		exit 1; \
 	fi; \
 	printf 'STAGE2_SECTORS equ %s\n' "$$sectors" > $@; \

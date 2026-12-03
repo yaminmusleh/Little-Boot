@@ -1,3 +1,4 @@
+
 bits 16
 org 0x7C00
 
@@ -8,53 +9,123 @@ start:
     xor ax, ax
     mov ds, ax
     mov es, ax
-
     mov ss, ax
     mov sp, 0x7C00
-    sti ; Enable interrupts
+    cld
+    sti
 
-    mov [boot_drive], dl ; Saves the BIOS drive number
+    mov [boot_drive], dl
 
-    ; Load 8 sectors starting with Stage 2 (sector 2) into 0x8000
-    mov ah, 0x02 ; 	BIOS disk read function
-    mov al, STAGE2_SECTORS ; Read eight sectors
-    mov ch, 0
-    mov cl, 2 ; start reading sector 2 first
-    mov dh, 0
+    ; Get disk geometry from BIOS
+    mov ah, 0x08
     mov dl, [boot_drive]
-    mov bx, 0x8000 ; Destination memory offset
     int 0x13
+    jc disk_error
 
-    jc disk_error ; Jumps if BIOS reports an error
+    and cl, 0x3F
+    mov [sectors_per_track], cl
+    mov [max_head], dh
 
-    ; Jump to Stage 2
-    jmp 0x0000:0x8000 ; Transfers execution to Stage 2
+    ; Initialize loader variables
+    mov word [remaining], STAGE2_SECTORS
+    mov word [destination], 0x8000
+
+    mov byte [current_sector], 2
+    mov byte [current_head], 0
+    mov byte [current_cylinder], 0
+
+read_next:
+    mov byte [retries], 3
+
+read_attempt:
+    ; Read one sector into ES:BX
+    xor ax, ax
+    mov es, ax
+    mov bx, [destination]
+
+    mov ah, 0x02
+    mov al, 1
+    mov ch, [current_cylinder]
+    mov cl, [current_sector]
+    mov dh, [current_head]
+    mov dl, [boot_drive]
+
+    int 0x13
+    jnc read_success
+
+    ; Retry after resetting the disk
+    dec byte [retries]
+    jz disk_error
+
+    xor ax, ax
+    mov dl, [boot_drive]
+    int 0x13
+    jmp read_attempt
+
+read_success:
+    ; Advance destination by 512 bytes
+    add word [destination], 512
+
+    ; One fewer sector remains
+    dec word [remaining]
+    jz stage2_loaded
+
+    ; Advance sector number
+    inc byte [current_sector]
+    mov al, [current_sector]
+    cmp al, [sectors_per_track]
+    jbe read_next
+
+    ; Move to next head
+    mov byte [current_sector], 1
+    inc byte [current_head]
+
+    mov al, [current_head]
+    cmp al, [max_head]
+    jbe read_next
+
+    ; Move to next cylinder
+    mov byte [current_head], 0
+    inc byte [current_cylinder]
+    jmp read_next
+
+stage2_loaded:
+    jmp 0x0000:0x8000
 
 disk_error:
     mov si, error_msg
-
-print_error:
-    lodsb ; Load byte at DS:SI into AL and increment SI, its equivalent to mov al, [si] and inc si
-    or al, al
-    jz halt
-
-    mov ah, 0x0E
-    mov bx, 0x0007
-    int 0x10
-    jmp print_error
+    call print
 
 halt:
     cli
     hlt
     jmp halt
 
-boot_drive: db 0
-error_msg: db "Disk read error!", 0
+print:
+    lodsb
+    or al, al
+    jz print_done
+
+    mov ah, 0x0E
+    mov bx, 0x0007
+    int 0x10
+    jmp print
+
+print_done:
+    ret
+
+boot_drive:       db 0
+sectors_per_track: db 0
+max_head:          db 0
+current_sector:    db 0
+current_head:      db 0
+current_cylinder:  db 0
+retries:           db 0
+
+remaining:         dw 0
+destination:       dw 0
+
+error_msg: db "Disk loading failed!", 0
 
 times 510-($-$$) db 0
 dw 0xAA55
-
-; what is happening now is it does (size + 511) / 512 to calculate the number of sectors to read, 
-; and then it reads that many sectors from the disk into memory at 0x8000. 
-; If there is an error during the disk read, it jumps to the disk_error label, 
-; which prints an error message and halts the system. If the read is successful, it jumps to the start of Stage 2 code at 0x8000.
