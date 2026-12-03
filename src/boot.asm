@@ -9,15 +9,15 @@ start:
 
     mov ss, ax
     mov sp, 0x7C00
-    sti
+    sti ; Enable interrupts
 
     mov [boot_drive], dl ; Saves the BIOS drive number
 
-    ; Read Stage 2 (sector 2) into 0x8000
+    ; Load 8 sectors starting with Stage 2 (sector 2) into 0x8000
     mov ah, 0x02 ; 	BIOS disk read function
-    mov al, 1 ; Read one sector
+    mov al, 8 ; Read eight sectors
     mov ch, 0
-    mov cl, 2 ; Read sector 2
+    mov cl, 2 ; start reading sector 2 first
     mov dh, 0
     mov dl, [boot_drive]
     mov bx, 0x8000 ; Destination memory offset
@@ -32,7 +32,7 @@ disk_error:
     mov si, error_msg
 
 print_error:
-    lodsb
+    lodsb ; Load byte at DS:SI into AL and increment SI, its equivalent to mov al, [si] and inc si
     or al, al
     jz halt
 
