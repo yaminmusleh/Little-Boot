@@ -19,11 +19,15 @@ $(STAGE1): src/boot.asm | build
 
 $(STAGE2): src/stage2.asm | build
 	$(ASM) -f bin src/stage2.asm -o $(STAGE2)
+	@test "$$(stat -c%s $(STAGE2))" -le 1024 || \
+		(echo "Stage 2 exceeds the 2-sector limit"; exit 1)
+
 
 $(IMG): $(STAGE1) $(STAGE2)
 	dd if=/dev/zero of=$(IMG) bs=512 count=2880
 	dd if=$(STAGE1) of=$(IMG) conv=notrunc
 	dd if=$(STAGE2) of=$(IMG) bs=512 seek=1 conv=notrunc
+
 
 run: $(IMG)
 	$(EMU) -drive format=raw,file=$(IMG)

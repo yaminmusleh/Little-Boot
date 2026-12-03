@@ -15,7 +15,7 @@ start:
 
     ; Load 8 sectors starting with Stage 2 (sector 2) into 0x8000
     mov ah, 0x02 ; 	BIOS disk read function
-    mov al, 8 ; Read eight sectors
+    mov al, 2 ; Read eight sectors
     mov ch, 0
     mov cl, 2 ; start reading sector 2 first
     mov dh, 0
