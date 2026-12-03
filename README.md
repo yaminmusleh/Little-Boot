@@ -163,7 +163,7 @@ The goal is to incrementally develop this project into a minimal operating syste
 - [x] Improved disk error handling and retries
 - [x] Input editing improvements
 - [x] Global Descriptor Table (GDT)
-- [ ] Transition to 32-bit protected mode
+- [x] Transition to 32-bit protected mode
 - [ ] Kernel entry point
 - [ ] C kernel
 - [ ] Memory management
