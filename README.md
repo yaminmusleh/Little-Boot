@@ -223,10 +223,6 @@ The purpose of this project is to understand low-level computing by building rat
 
 From BIOS execution and CPU registers to disk loading, keyboard input, memory layout, and kernel development, the aim is to understand the foundations of an operating system one step at a time.
 
-## License
-
-This project is released under the MIT License.
-
 ---
 
 *Built from scratch. Booted one step at a time.*
