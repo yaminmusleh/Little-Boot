@@ -161,9 +161,9 @@ The goal is to incrementally develop this project into a minimal operating syste
 - [x] Basic shell — Keyboard input and command handling
 - [x] Multi-sector loading
 - [x] Improved disk error handling and retries
-- [ ] Input editing improvements
-- [ ] Global Descriptor Table (GDT)
-- [ ] Transition to 32-bit protected mode
+- [x] Input editing improvements
+- [x] Global Descriptor Table (GDT)
+- [x] Transition to 32-bit protected mode
 - [ ] Kernel entry point
 - [ ] C kernel
 - [ ] Memory management
