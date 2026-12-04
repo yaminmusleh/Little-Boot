@@ -1,0 +1,872 @@
+; =====================================================================
+;  shell.asm - the Little Boot interactive shell
+; =====================================================================
+    bits    32
+
+INPUT_MAX       equ 64          ; longest command line we accept
+BANNER_W        equ 52          ; inner width of the welcome box
+
+; ---------------------------------------------------------------------
+; shell_main - never returns
+; ---------------------------------------------------------------------
+shell_main:
+    call    print_banner
+
+.loop:
+    call    print_prompt
+
+    mov     al, C_WHITE             ; typed text is bright white
+    call    terminal_set_color
+    call    shell_readline
+
+    mov     al, [terminal_default]  ; command output uses the default colour
+    call    terminal_set_color
+    call    shell_execute
+    jmp     .loop
+
+
+; ---------------------------------------------------------------------
+; print_prompt - "littleboot >> "
+; ---------------------------------------------------------------------
+print_prompt:
+    pushad
+    mov     bl, C_ACCENT
+    mov     esi, prompt_name
+    call    print_color
+    mov     bl, C_GREEN
+    mov     esi, prompt_arrow
+    call    print_color
+    popad
+    ret
+
+
+; ---------------------------------------------------------------------
+; print_banner - boxed welcome screen with a rainbow title
+; ---------------------------------------------------------------------
+print_banner:
+    pushad
+    call    print_newline
+
+    mov     bl, C_ACCENT
+    mov     esi, banner_top
+    call    print_color
+
+    ; --- title row ---
+    mov     bl, C_ACCENT
+    mov     esi, banner_left
+    call    print_color
+    mov     esi, banner_title
+    call    print_rainbow
+    mov     al, ' '
+    mov     ecx, BANNER_W - 2 - (banner_title_end - banner_title)
+    call    print_repeat
+    mov     bl, C_ACCENT
+    mov     esi, banner_right
+    call    print_color
+
+    ; --- tagline row ---
+    mov     bl, C_ACCENT
+    mov     esi, banner_left
+    call    print_color
+    mov     bl, C_DEFAULT
+    mov     esi, banner_tagline
+    call    print_color
+    mov     al, ' '
+    mov     ecx, BANNER_W - 2 - (banner_tagline_end - banner_tagline)
+    call    print_repeat
+    mov     bl, C_ACCENT
+    mov     esi, banner_right
+    call    print_color
+
+    ; --- palette strip row ---
+    mov     bl, C_ACCENT
+    mov     esi, banner_left
+    call    print_color
+    mov     edi, 1
+.strip:
+    mov     eax, edi                ; colour = loop counter
+    call    terminal_set_color
+    mov     al, CH_BLOCK
+    mov     ecx, 3
+    call    print_repeat
+    inc     edi
+    cmp     edi, 16
+    jb      .strip
+    mov     al, C_ACCENT
+    call    terminal_set_color
+    mov     al, ' '
+    mov     ecx, BANNER_W - 2 - 15 * 3
+    call    print_repeat
+    mov     esi, banner_right
+    call    print
+
+    mov     bl, C_ACCENT
+    mov     esi, banner_bottom
+    call    print_color
+
+    call    print_newline
+    mov     bl, C_DIM
+    mov     esi, banner_hint
+    call    print_color
+    call    print_newline
+
+    mov     al, [terminal_default]
+    call    terminal_set_color
+    popad
+    ret
+
+
+; ---------------------------------------------------------------------
+; print_rainbow - ESI = string, each non-space letter a new colour
+; ---------------------------------------------------------------------
+print_rainbow:
+    pushad
+    mov     dl, [terminal_color]    ; remember the current colour
+    xor     ebx, ebx
+.next:
+    lodsb
+    test    al, al
+    jz      .done
+    cmp     al, ' '
+    je      .out
+    mov     cl, [rainbow + ebx]
+    mov     [terminal_color], cl
+    inc     ebx
+    cmp     ebx, RAINBOW_LEN
+    jb      .out
+    xor     ebx, ebx
+.out:
+    call    print_char
+    jmp     .next
+.done:
+    mov     [terminal_color], dl
+    popad
+    ret
+
+
+; ---------------------------------------------------------------------
+; shell_readline - read one line into input_buf (NUL-terminated)
+;   Enter       accept          Backspace   delete a character
+;   Up arrow    last command    Down arrow  clear the line
+;   Ctrl+U      clear the line  Ctrl+C      cancel
+;   Ctrl+L      clear screen
+; ---------------------------------------------------------------------
+shell_readline:
+    mov     dword [input_len], 0
+    mov     byte [input_buf], 0
+
+.key:
+    call    keyboard_get_key
+
+    cmp     al, 10
+    je      .enter
+    cmp     al, 8
+    je      .backspace
+    cmp     al, 3                   ; Ctrl+C
+    je      .cancel
+    cmp     al, 21                  ; Ctrl+U
+    je      .kill
+    cmp     al, 12                  ; Ctrl+L
+    je      .clear
+    cmp     al, KEY_UP
+    je      .history
+    cmp     al, KEY_DOWN
+    je      .kill
+
+    cmp     al, 32                  ; printable ASCII only
+    jb      .key
+    cmp     al, 126
+    ja      .key
+
+    mov     ecx, [input_len]
+    cmp     ecx, INPUT_MAX
+    jae     .key
+    mov     [input_buf + ecx], al
+    inc     ecx
+    mov     [input_len], ecx
+    mov     byte [input_buf + ecx], 0
+    call    print_char
+    jmp     .key
+
+.backspace:
+    mov     ecx, [input_len]
+    test    ecx, ecx
+    jz      .key
+    dec     ecx
+    mov     [input_len], ecx
+    mov     byte [input_buf + ecx], 0
+    mov     al, 8
+    call    print_char
+    jmp     .key
+
+.kill:
+    call    erase_input
+    jmp     .key
+
+.history:
+    call    erase_input
+    mov     esi, history_buf
+    mov     edi, input_buf
+    xor     ecx, ecx
+.copy:
+    lodsb
+    stosb
+    test    al, al
+    jz      .copied
+    inc     ecx
+    jmp     .copy
+.copied:
+    mov     [input_len], ecx
+    mov     esi, input_buf
+    call    print
+    jmp     .key
+
+.cancel:
+    mov     esi, caret_c
+    call    print
+    call    print_newline
+    mov     dword [input_len], 0
+    mov     byte [input_buf], 0
+    ret
+
+.clear:
+    call    clear_screen
+    mov     dword [input_len], 0
+    mov     byte [input_buf], 0
+    ret
+
+.enter:
+    call    print_newline
+    cmp     dword [input_len], 0
+    je      .ret
+    mov     esi, input_buf          ; remember it for the Up arrow
+    mov     edi, history_buf
+.save:
+    lodsb
+    stosb
+    test    al, al
+    jnz     .save
+.ret:
+    ret
+
+
+; erase_input - wipe the typed text from the screen and the buffer
+erase_input:
+    push    eax
+    push    ecx
+    mov     ecx, [input_len]
+    test    ecx, ecx
+    jz      .done
+.l:
+    mov     al, 8
+    call    print_char
+    loop    .l
+.done:
+    mov     dword [input_len], 0
+    mov     byte [input_buf], 0
+    pop     ecx
+    pop     eax
+    ret
+
+
+; ---------------------------------------------------------------------
+; shell_execute - split input_buf into command + argument and dispatch
+; ---------------------------------------------------------------------
+shell_execute:
+    pushad
+
+    mov     esi, input_buf
+    call    skip_spaces
+    cmp     byte [esi], 0
+    je      .done                   ; empty line
+    mov     [cmd_start], esi
+
+    mov     edi, esi                ; find the end of the first word
+.find_end:
+    mov     al, [edi]
+    test    al, al
+    jz      .no_args
+    cmp     al, ' '
+    je      .split
+    cmp     al, 'A'                 ; commands are case-insensitive
+    jb      .next_char
+    cmp     al, 'Z'
+    ja      .next_char
+    or      byte [edi], 0x20
+.next_char:
+    inc     edi
+    jmp     .find_end
+
+.split:
+    mov     byte [edi], 0           ; terminate the command word
+    lea     esi, [edi + 1]
+    call    skip_spaces
+    mov     [arg_ptr], esi
+    jmp     .lookup
+
+.no_args:
+    mov     [arg_ptr], edi          ; points at the NUL: empty argument
+
+.lookup:
+    mov     ebp, command_table
+.search:
+    mov     edi, [ebp]
+    test    edi, edi
+    jz      .unknown
+    mov     esi, [cmd_start]
+    call    strcmp
+    je      .found
+    add     ebp, 12
+    jmp     .search
+
+.found:
+    call    [ebp + 4]
+    jmp     .done
+
+.unknown:
+    mov     bl, C_ERR
+    mov     esi, msg_not_found
+    call    print_color
+    mov     bl, C_WHITE
+    mov     esi, [cmd_start]
+    call    print_color
+    call    print_newline
+    mov     bl, C_DIM
+    mov     esi, msg_try_help
+    call    print_color
+    call    print_newline
+
+.done:
+    popad
+    ret
+
+
+; skip_spaces - advance ESI past spaces
+skip_spaces:
+.l:
+    cmp     byte [esi], ' '
+    jne     .done
+    inc     esi
+    jmp     .l
+.done:
+    ret
+
+
+; strcmp - compare NUL-terminated strings at ESI and EDI. ZF = equal.
+strcmp:
+    push    esi
+    push    edi
+    push    eax
+.l:
+    mov     al, [esi]
+    cmp     al, [edi]
+    jne     .done                   ; ZF clear
+    test    al, al                  ; both ended? ZF set
+    jz      .done
+    inc     esi
+    inc     edi
+    jmp     .l
+.done:
+    pop     eax
+    pop     edi
+    pop     esi
+    ret
+
+
+; =====================================================================
+;  Commands
+; =====================================================================
+
+cmd_help:
+    pushad
+    call    print_newline
+    mov     bl, C_WARN
+    mov     esi, help_title
+    call    print_color
+
+    mov     al, ' '
+    mov     ecx, 2
+    call    print_repeat
+    mov     bl, C_DIM
+    mov     al, CH_HLINE
+    mov     ecx, 44
+    mov     [terminal_color], bl
+    call    print_repeat
+    mov     al, [terminal_default]
+    mov     [terminal_color], al
+    call    print_newline
+
+    mov     ebp, command_table
+.row:
+    mov     esi, [ebp]
+    test    esi, esi
+    jz      .done
+    mov     al, ' '
+    mov     ecx, 2
+    call    print_repeat
+    mov     bl, C_ACCENT
+    call    print_color             ; command name
+    mov     ecx, 12
+    call    pad_to_column
+    mov     esi, [ebp + 8]
+    call    print                   ; description
+    call    print_newline
+    add     ebp, 12
+    jmp     .row
+.done:
+    call    print_newline
+    popad
+    ret
+
+
+cmd_clear:
+    call    clear_screen
+    ret
+
+
+cmd_echo:
+    pushad
+    mov     al, ' '
+    mov     ecx, 2
+    call    print_repeat
+    mov     esi, [arg_ptr]
+    call    print
+    call    print_newline
+    popad
+    ret
+
+
+cmd_about:
+    call    print_banner
+    ret
+
+
+cmd_info:
+    pushad
+    call    print_newline
+
+    mov     esi, k_os
+    call    info_key
+    mov     esi, v_os
+    call    info_value
+    call    print_newline
+
+    mov     esi, k_mode
+    call    info_key
+    mov     esi, v_mode
+    call    info_value
+    call    print_newline
+
+    mov     esi, k_cpu
+    call    info_key
+    xor     eax, eax
+    cpuid                           ; leaf 0: vendor in EBX, EDX, ECX
+    mov     [cpu_vendor], ebx
+    mov     [cpu_vendor + 4], edx
+    mov     [cpu_vendor + 8], ecx
+    mov     esi, cpu_vendor
+    call    info_value
+    call    print_newline
+
+    mov     esi, k_mem
+    call    info_key
+    call    get_memory_kb
+    shr     eax, 10                 ; KB -> MB
+    mov     bl, C_WHITE
+    mov     [terminal_color], bl
+    call    print_dec
+    mov     esi, v_mb
+    call    info_value
+    call    print_newline
+
+    mov     esi, k_stage
+    call    info_key
+    mov     eax, stage2_end - STAGE2_ORG
+    mov     bl, C_WHITE
+    mov     [terminal_color], bl
+    call    print_dec
+    mov     esi, v_bytes
+    call    info_value
+    call    print_newline
+
+    mov     esi, k_display
+    call    info_key
+    mov     esi, v_display
+    call    info_value
+    call    print_newline
+
+    call    print_newline
+    mov     al, [terminal_default]
+    call    terminal_set_color
+    popad
+    ret
+
+
+; info_key   - ESI = label, printed in yellow and padded to column 14
+; info_value - ESI = value, printed in white
+info_key:
+    push    ebx
+    push    ecx
+    mov     bl, C_WARN
+    call    print_color
+    mov     ecx, 14
+    call    pad_to_column
+    pop     ecx
+    pop     ebx
+    ret
+
+info_value:
+    push    ebx
+    mov     bl, C_WHITE
+    call    print_color
+    pop     ebx
+    ret
+
+
+; get_memory_kb - returns EAX = installed RAM in KB (from CMOS)
+get_memory_kb:
+    push    ecx
+    mov     al, 0x35
+    call    cmos_read
+    movzx   ecx, al
+    shl     ecx, 8
+    mov     al, 0x34
+    call    cmos_read
+    movzx   eax, al
+    or      eax, ecx                ; RAM above 16 MB in 64 KB units
+    jz      .small
+    shl     eax, 6
+    add     eax, 16384
+    jmp     .done
+.small:
+    mov     al, 0x31
+    call    cmos_read
+    movzx   ecx, al
+    shl     ecx, 8
+    mov     al, 0x30
+    call    cmos_read
+    movzx   eax, al
+    or      eax, ecx                ; KB between 1 MB and 16 MB
+    add     eax, 1024
+.done:
+    pop     ecx
+    ret
+
+
+cmd_date:
+    pushad
+    call    print_newline
+
+.wait_rtc:                          ; wait until the RTC isn't mid-update
+    mov     al, 0x0A
+    call    cmos_read
+    test    al, 0x80
+    jnz     .wait_rtc
+    mov     al, 0x0B
+    call    cmos_read
+    and     al, 4                   ; bit 2 set = binary, clear = BCD
+    mov     [rtc_binary], al
+
+    mov     al, C_WHITE
+    call    terminal_set_color
+    mov     al, ' '
+    mov     ecx, 2
+    call    print_repeat
+
+    mov     al, 0x32                ; century register
+    call    rtc_get
+    cmp     al, 19
+    jb      .assume_20
+    cmp     al, 21
+    jbe     .century_ok
+.assume_20:
+    mov     al, 20
+.century_ok:
+    call    print_2d
+    mov     al, 9                   ; year
+    call    rtc_get
+    call    print_2d
+    mov     al, '-'
+    call    print_char
+    mov     al, 8                   ; month
+    call    rtc_get
+    call    print_2d
+    mov     al, '-'
+    call    print_char
+    mov     al, 7                   ; day
+    call    rtc_get
+    call    print_2d
+
+    mov     al, ' '
+    mov     ecx, 2
+    call    print_repeat
+
+    mov     al, 4                   ; hours (24-hour mode assumed)
+    call    rtc_get
+    call    print_2d
+    mov     al, ':'
+    call    print_char
+    mov     al, 2                   ; minutes
+    call    rtc_get
+    call    print_2d
+    mov     al, ':'
+    call    print_char
+    mov     al, 0                   ; seconds
+    call    rtc_get
+    call    print_2d
+    call    print_newline
+    call    print_newline
+
+    mov     al, [terminal_default]
+    call    terminal_set_color
+    popad
+    ret
+
+
+; cmos_read - AL = register, returns AL = value
+cmos_read:
+    out     0x70, al
+    in      al, 0x71
+    ret
+
+; rtc_get - AL = RTC register, returns EAX = value as binary
+rtc_get:
+    push    ecx
+    call    cmos_read
+    movzx   eax, al
+    test    byte [rtc_binary], 4
+    jnz     .done
+    movzx   ecx, al                 ; BCD -> binary
+    shr     ecx, 4
+    imul    ecx, ecx, 10
+    and     eax, 0x0F
+    add     eax, ecx
+.done:
+    pop     ecx
+    ret
+
+
+cmd_color:
+    mov     esi, [arg_ptr]
+    mov     al, [esi]
+    cmp     al, '0'
+    jb      .usage
+    cmp     al, '9'
+    jbe     .digit
+    or      al, 0x20                ; lower-case
+    cmp     al, 'a'
+    jb      .usage
+    cmp     al, 'f'
+    ja      .usage
+    sub     al, 'a' - 10
+    jmp     .check
+.digit:
+    sub     al, '0'
+.check:
+    test    al, al                  ; black on black would be invisible
+    jz      .usage
+    mov     [terminal_default], al
+    mov     [terminal_color], al
+    ret
+.usage:
+    mov     bl, C_ERR
+    mov     esi, msg_color_usage
+    call    print_color
+    ret
+
+
+cmd_colors:
+    pushad
+    call    print_newline
+    mov     al, ' '
+    mov     ecx, 2
+    call    print_repeat
+
+    xor     edi, edi                ; --- backgrounds 0..F ---
+.bg:
+    mov     bl, C_WHITE             ; pick a readable text colour
+    cmp     edi, 6
+    jbe     .bg_text
+    cmp     edi, 8
+    je      .bg_text
+    xor     bl, bl
+.bg_text:
+    mov     eax, edi
+    shl     al, 4
+    or      al, bl
+    call    terminal_set_color
+    mov     al, ' '
+    call    print_char
+    mov     eax, edi
+    call    hex_digit
+    call    print_char
+    mov     al, ' '
+    call    print_char
+    inc     edi
+    cmp     edi, 16
+    jb      .bg
+
+    mov     al, [terminal_default]
+    call    terminal_set_color
+    call    print_newline
+    mov     al, ' '
+    mov     ecx, 2
+    call    print_repeat
+
+    mov     edi, 1                  ; --- foregrounds 1..F ---
+.fg:
+    mov     eax, edi
+    call    terminal_set_color
+    mov     al, 'A'
+    call    print_char
+    mov     al, 'a'
+    call    print_char
+    mov     al, ' '
+    call    print_char
+    inc     edi
+    cmp     edi, 16
+    jb      .fg
+
+    mov     al, [terminal_default]
+    call    terminal_set_color
+    call    print_newline
+    mov     bl, C_DIM
+    mov     esi, msg_colors_hint
+    call    print_color
+    call    print_newline
+    popad
+    ret
+
+; hex_digit - EAX (0-15) -> AL = '0'..'F'
+hex_digit:
+    cmp     al, 10
+    jb      .num
+    add     al, 'A' - 10
+    ret
+.num:
+    add     al, '0'
+    ret
+
+
+cmd_reboot:
+    mov     bl, C_WARN
+    mov     esi, msg_reboot
+    call    print_color
+.wait_ready:
+    in      al, 0x64                ; wait for the controller input buffer
+    test    al, 2
+    jnz     .wait_ready
+    mov     al, 0xFE                ; pulse the CPU reset line
+    out     0x64, al
+.hang:
+    cli
+    hlt
+    jmp     .hang
+
+
+cmd_halt:
+    mov     bl, C_WARN
+    mov     esi, msg_halt
+    call    print_color
+.hang:
+    cli
+    hlt
+    jmp     .hang
+
+
+; =====================================================================
+;  Data
+; =====================================================================
+
+; Command table: name, handler, description (12 bytes per entry)
+command_table:
+    dd      n_help,   cmd_help,   d_help
+    dd      n_clear,  cmd_clear,  d_clear
+    dd      n_echo,   cmd_echo,   d_echo
+    dd      n_about,  cmd_about,  d_about
+    dd      n_info,   cmd_info,   d_info
+    dd      n_date,   cmd_date,   d_date
+    dd      n_color,  cmd_color,  d_color
+    dd      n_colors, cmd_colors, d_colors
+    dd      n_reboot, cmd_reboot, d_reboot
+    dd      n_halt,   cmd_halt,   d_halt
+    dd      0
+
+n_help:     db "help", 0
+n_clear:    db "clear", 0
+n_echo:     db "echo", 0
+n_about:    db "about", 0
+n_info:     db "info", 0
+n_date:     db "date", 0
+n_color:    db "color", 0
+n_colors:   db "colors", 0
+n_reboot:   db "reboot", 0
+n_halt:     db "halt", 0
+
+d_help:     db "List all commands", 0
+d_clear:    db "Clear the screen", 0
+d_echo:     db "Print text   (echo hello world)", 0
+d_about:    db "Show the welcome banner", 0
+d_info:     db "System information", 0
+d_date:     db "Show the date and time from the RTC", 0
+d_color:    db "Set the text colour   (color a)", 0
+d_colors:   db "Show the colour palette", 0
+d_reboot:   db "Restart the machine", 0
+d_halt:     db "Stop the CPU", 0
+
+; Prompt
+prompt_name:    db "  littleboot ", 0
+prompt_arrow:   db CH_ARROW, " ", 0
+
+; Banner
+banner_top:
+    db      "  ", CH_BOX_TL
+    times   BANNER_W db CH_BOX_H
+    db      CH_BOX_TR, 10, 0
+banner_bottom:
+    db      "  ", CH_BOX_BL
+    times   BANNER_W db CH_BOX_H
+    db      CH_BOX_BR, 10, 0
+banner_left:    db "  ", CH_BOX_V, "  ", 0
+banner_right:   db CH_BOX_V, 10, 0
+
+banner_title:       db "L I T T L E   B O O T"
+banner_title_end:   db 0
+banner_tagline:     db "A tiny 32-bit protected-mode playground"
+banner_tagline_end: db 0
+banner_hint:        db "  Type 'help' to see what you can do.", 10, 0
+
+rainbow:        db C_ERR, C_WARN, C_GREEN, C_ACCENT, C_BLUE, C_PINK
+RAINBOW_LEN     equ $ - rainbow
+
+; Messages
+help_title:         db "  Commands", 10, 0
+msg_not_found:      db "  command not found: ", 0
+msg_try_help:       db "  try 'help'", 10, 0
+msg_color_usage:    db "  usage: color <0-F>   (see 'colors')", 10, 0
+msg_colors_hint:    db "  Background number above, text colour below.", 10, 0
+msg_reboot:         db "  Rebooting...", 10, 0
+msg_halt:           db "  System halted. It is now safe to power off.", 10, 0
+caret_c:            db "^C", 0
+
+; 'info' text
+k_os:       db "  OS", 0
+k_mode:     db "  Mode", 0
+k_cpu:      db "  CPU", 0
+k_mem:      db "  Memory", 0
+k_stage:    db "  Stage 2", 0
+k_display:  db "  Display", 0
+v_os:       db "Little Boot 0.2", 0
+v_mode:     db "32-bit protected mode, flat memory", 0
+v_mb:       db " MB", 0
+v_bytes:    db " bytes, loaded at 0x8000", 0
+v_display:  db "VGA text 80x25, 16 colours", 0
+
+; Shell state
+input_len:      dd 0
+cmd_start:      dd 0
+arg_ptr:        dd 0
+rtc_binary:     db 0
+cpu_vendor:     times 13 db 0
+input_buf:      times INPUT_MAX + 1 db 0
+history_buf:    times INPUT_MAX + 1 db 0

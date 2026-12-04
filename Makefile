@@ -1,20 +1,24 @@
-
 ASM = nasm
 EMU = qemu-system-i386
 
-STAGE1 = build/boot.bin
-STAGE2 = build/stage2.bin
-IMG = build/disk.img
+STAGE1   = build/boot.bin
+STAGE2   = build/stage2.bin
+IMG      = build/disk.img
 SIZE_INC = build/stage2_size.inc
 
-.PHONY: all run clean
+# Everything that ends up inside stage2.bin. If you add a new
+# %include to stage2.asm, add the file here too, otherwise
+# `make` will not notice when it changes.
+STAGE2_SRC = src/stage2.asm src/terminal.asm src/keyboard.asm src/shell.asm
+
+.PHONY: all run debug clean
 
 all: $(IMG)
 
 build:
 	mkdir -p build
 
-$(STAGE2): src/stage2.asm | build
+$(STAGE2): $(STAGE2_SRC) | build
 	$(ASM) -f bin $< -o $@
 
 $(SIZE_INC): $(STAGE2) | build
@@ -41,6 +45,12 @@ $(IMG): $(STAGE1) $(STAGE2)
 
 run: $(IMG)
 	$(EMU) -drive format=raw,file=$(IMG)
+
+# Same as `run`, but QEMU stops instead of rebooting when the CPU
+# triple-faults, and logs every exception to build/qemu.log. If you
+# ever see "Booting from Hard Disk..." in a loop again, use this.
+debug: $(IMG)
+	$(EMU) -drive format=raw,file=$(IMG) -no-reboot -d int,cpu_reset -D build/qemu.log
 
 clean:
 	rm -rf build
