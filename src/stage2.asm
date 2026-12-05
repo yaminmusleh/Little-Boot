@@ -81,6 +81,7 @@ protected_mode_entry:
     cld     
 
     call    idt_init
+    call    pic_remap
     call    terminal_init
     jmp     shell_main              ; never returns
 
@@ -94,5 +95,6 @@ protected_mode_entry:
 %include "src/keyboard.asm"
 %include "src/shell.asm"
 %include "src/idt.asm"
+%include "src/pic.asm"
 
 stage2_end:
