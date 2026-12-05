@@ -9,7 +9,7 @@ SIZE_INC = build/stage2_size.inc
 # Everything that ends up inside stage2.bin. If you add a new
 # %include to stage2.asm, add the file here too, otherwise
 # `make` will not notice when it changes.
-STAGE2_SRC = src/stage2.asm src/terminal.asm src/keyboard.asm src/shell.asm
+STAGE2_SRC = src/stage2.asm src/terminal.asm src/keyboard.asm src/shell.asm src/idt.asm
 
 .PHONY: all run debug clean
 

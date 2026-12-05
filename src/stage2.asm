@@ -1,7 +1,3 @@
-; =====================================================================
-;  stage2.asm - second stage: enter 32-bit protected mode, run the shell
-;  Loaded at 0x0000:0x8000 by boot.asm.
-; =====================================================================
 STAGE2_ORG  equ 0x8000
 CODE_SEG    equ 0x08
 DATA_SEG    equ 0x10
@@ -10,18 +6,18 @@ DATA_SEG    equ 0x10
     org     STAGE2_ORG
 
 start:
-    cli
+    cli     
     xor     ax, ax
     mov     ds, ax
     mov     es, ax
     mov     ss, ax
     mov     sp, 0x7C00
-    cld
+    cld     
 
     ; Force 80x25 colour text mode (also clears the screen)
     mov     ax, 0x0003
     int     0x10
-    cli                             ; the BIOS may have re-enabled interrupts
+    cli     ; the BIOS may have re-enabled interrupts
 
     ; Enable A20 (fast gate)
     in      al, 0x92
@@ -69,9 +65,9 @@ gdt_descriptor:
     dd      gdt_start
 
 
-; =====================================================================
-;  32-bit protected mode
-; =====================================================================
+    ; =====================================================================
+    ;  32-bit protected mode
+    ; =====================================================================
     bits    32
 
 protected_mode_entry:
@@ -82,19 +78,21 @@ protected_mode_entry:
     mov     gs, ax
     mov     ss, ax
     mov     esp, 0x90000
-    cld
+    cld     
 
+    call    idt_init
     call    terminal_init
     jmp     shell_main              ; never returns
 
 .halt:
-    cli
-    hlt
+    cli     
+    hlt     
     jmp     .halt
 
 
 %include "src/terminal.asm"
 %include "src/keyboard.asm"
 %include "src/shell.asm"
+%include "src/idt.asm"
 
 stage2_end:
