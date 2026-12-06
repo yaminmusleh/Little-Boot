@@ -203,7 +203,7 @@ The goal is to incrementally develop this project into a minimal operating syste
 - [x] Transition to 32-bit protected mode
 - [x] VGA text-mode terminal driver
 - [x] PS/2 keyboard driver (polled)
-- [ ] Interrupt Descriptor Table (IDT) and exception handlers
+- [x] Interrupt Descriptor Table (IDT) and exception handlers
 - [ ] PIC remapping and interrupt-driven keyboard
 - [ ] PIT timer and uptime
 - [ ] Kernel entry point
