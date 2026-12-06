@@ -774,6 +774,321 @@ cmd_halt:
     jmp     .hang
 
 
+; ---------------------------------------------------------------------
+; cmd_ticks - PIT timer status, plus a measurement of the real tick rate
+;   against the CMOS real-time clock (ticks counted during one RTC second)
+; ---------------------------------------------------------------------
+cmd_ticks:
+    pushad
+    call    print_newline
+
+    mov     esi, k_ticks
+    call    info_key
+    mov     al, C_WHITE
+    call    terminal_set_color
+    call    pit_get_ticks           ; EDX:EAX
+    call    print_dec64
+    call    print_newline
+
+    mov     esi, k_uptime
+    call    info_key
+    call    pit_get_uptime
+    call    print_dec
+    mov     esi, v_seconds
+    call    info_value
+    call    print_newline
+
+    mov     esi, k_timer
+    call    info_key
+    mov     eax, PIT_HZ
+    call    print_dec
+    mov     esi, v_hz_div
+    call    info_value
+    mov     eax, PIT_DIVISOR
+    call    print_dec
+    mov     esi, v_close_paren
+    call    info_value
+    call    print_newline
+
+    mov     bl, C_DIM
+    mov     esi, msg_measuring
+    call    print_color
+    call    print_newline
+
+    call    rtc_wait_next_second    ; align to an RTC second boundary
+    jc      .no_rtc
+    call    pit_get_ticks
+    mov     ebp, eax
+    call    rtc_wait_next_second    ; ...and count ticks until the next one
+    jc      .no_rtc
+    call    pit_get_ticks
+    sub     eax, ebp
+
+    mov     esi, k_measured
+    call    info_key
+    mov     bl, C_WHITE
+    mov     [terminal_color], bl
+    call    print_dec
+    mov     esi, v_per_rtc
+    call    info_value
+    call    print_newline
+    jmp     .done
+
+.no_rtc:
+    mov     bl, C_ERR
+    mov     esi, msg_no_rtc
+    call    print_color
+
+.done:
+    call    print_newline
+    mov     al, [terminal_default]
+    call    terminal_set_color
+    popad
+    ret
+
+
+; rtc_seconds_raw - AL = CMOS seconds register (raw), after any update ends
+rtc_seconds_raw:
+.uip:
+    mov     al, 0x0A
+    call    cmos_read
+    test    al, 0x80                ; update in progress?
+    jnz     .uip
+    xor     al, al                  ; register 0 = seconds
+    call    cmos_read
+    ret
+
+
+; rtc_wait_next_second - idle until the RTC seconds register changes.
+;   CF = 1 if it did not change within ~3 s (RTC stopped). Needs IF = 1.
+rtc_wait_next_second:
+    push    eax
+    push    ebx
+    push    ecx
+    push    edx
+    call    rtc_seconds_raw
+    mov     bl, al
+    call    pit_get_ticks
+    mov     ecx, eax                ; start tick
+.poll:
+    call    rtc_seconds_raw
+    cmp     al, bl
+    jne     .changed
+    call    pit_get_ticks
+    sub     eax, ecx
+    cmp     eax, 3 * PIT_HZ
+    ja      .timeout
+    hlt                             ; wake on the next tick
+    jmp     .poll
+.changed:
+    clc
+    jmp     .out
+.timeout:
+    stc
+.out:
+    pop     edx                     ; POP does not touch CF
+    pop     ecx
+    pop     ebx
+    pop     eax
+    ret
+
+
+; print_dec64 - EDX:EAX = unsigned 64-bit value, printed in decimal
+print_dec64:
+    pushad
+    mov     esi, eax                ; low
+    mov     edi, edx                ; high
+    xor     ecx, ecx                ; digit count
+    mov     ebx, 10
+.divide:
+    mov     eax, edi
+    xor     edx, edx
+    div     ebx                     ; EAX = high / 10, EDX = high % 10
+    mov     edi, eax
+    mov     eax, esi
+    div     ebx                     ; EDX:EAX / 10 -> EAX = low, EDX = digit
+    mov     esi, eax
+    push    edx
+    inc     ecx
+    mov     eax, edi
+    or      eax, esi
+    jnz     .divide
+.digits:
+    pop     eax
+    add     al, '0'
+    call    print_char
+    loop    .digits
+    popad
+    ret
+
+
+; ---------------------------------------------------------------------
+; cmd_irqs - PIC mask, per-IRQ activity, spurious/unhandled counters
+; ---------------------------------------------------------------------
+cmd_irqs:
+    pushad
+    call    print_newline
+
+    mov     bl, C_WARN
+    mov     esi, irq_header
+    call    print_color
+    call    print_newline
+
+    mov     al, C_WHITE
+    call    terminal_set_color      ; numbers in white, labels via print_color
+
+    call    pic_get_mask
+    movzx   ebp, ax                 ; EBP = mask bits (print routines keep it)
+    xor     edi, edi                ; EDI = IRQ number
+
+.row:
+    cmp     edi, 16
+    jae     .summary
+    cmp     dword [irq_handlers + edi * 4], 0
+    jne     .show
+    cmp     dword [irq_counts + edi * 4], 0
+    je      .next
+
+.show:
+    mov     al, ' '
+    mov     ecx, 2
+    call    print_repeat
+    mov     bl, C_ACCENT
+    mov     esi, s_irq
+    call    print_color
+    mov     eax, edi
+    call    print_dec
+    mov     ecx, 12
+    call    pad_to_column
+
+    lea     eax, [edi + IRQ_VECTOR_BASE]
+    call    print_dec
+    mov     ecx, 20
+    call    pad_to_column
+
+    bt      ebp, edi
+    jc      .is_masked
+    mov     bl, C_GREEN
+    mov     esi, s_enabled
+    jmp     .state
+.is_masked:
+    mov     bl, C_DIM
+    mov     esi, s_masked
+.state:
+    call    print_color
+    mov     ecx, 31
+    call    pad_to_column
+
+    mov     eax, [irq_counts + edi * 4]
+    call    print_dec
+    call    print_newline
+.next:
+    inc     edi
+    jmp     .row
+
+.summary:
+    call    print_newline
+
+    mov     esi, k_picmask
+    call    info_key
+    movzx   eax, bp
+    call    print_hex
+    call    print_newline
+
+    mov     esi, k_spurious
+    call    info_key
+    mov     bl, C_DIM
+    mov     esi, s_irq7
+    call    print_color
+    mov     eax, [irq_spurious]
+    call    print_dec
+    mov     bl, C_DIM
+    mov     esi, s_irq15
+    call    print_color
+    mov     eax, [irq_spurious + 4]
+    call    print_dec
+    call    print_newline
+
+    mov     esi, k_unhandled
+    call    info_key
+    mov     eax, [irq_unhandled]
+    call    print_dec
+    call    print_newline
+
+    call    print_kbmode_line
+    call    print_newline
+
+    mov     al, [terminal_default]
+    call    terminal_set_color
+    popad
+    ret
+
+
+; ---------------------------------------------------------------------
+; cmd_kbmode - show or switch the keyboard input source
+;   kbmode          show the current mode
+;   kbmode irq      interrupt-driven (IRQ1 -> ring buffer)
+;   kbmode poll     polled (driver reads port 0x60 itself)
+; ---------------------------------------------------------------------
+cmd_kbmode:
+    pushad
+    mov     esi, [arg_ptr]
+    cmp     byte [esi], 0
+    je      .show
+
+    mov     edi, s_arg_irq
+    call    strcmp
+    je      .to_irq
+    mov     edi, s_arg_poll
+    call    strcmp
+    je      .to_poll
+
+    mov     bl, C_ERR
+    mov     esi, msg_kbmode_usage
+    call    print_color
+    jmp     .done
+
+.to_irq:
+    call    keyboard_irq_enable
+    jmp     .show
+.to_poll:
+    call    keyboard_irq_disable
+
+.show:
+    call    print_kbmode_line
+.done:
+    popad
+    ret
+
+
+; print_kbmode_line - "  Keyboard    polling" / "interrupt-driven (IRQ1)"
+print_kbmode_line:
+    pushad
+    mov     esi, k_keyboard
+    call    info_key
+    cmp     byte [kb_irq_enabled], 0
+    jne     .irq
+    mov     esi, v_kb_poll
+    call    info_value
+    jmp     .done
+.irq:
+    mov     esi, v_kb_irq
+    call    info_value
+    mov     bl, C_DIM
+    mov     esi, v_kb_dropped
+    call    print_color
+    mov     al, C_WHITE
+    call    terminal_set_color
+    mov     eax, [kb_dropped]
+    call    print_dec
+    mov     al, [terminal_default]
+    call    terminal_set_color
+.done:
+    call    print_newline
+    popad
+    ret
+
+
 ; =====================================================================
 ;  Data
 ; =====================================================================
@@ -789,6 +1104,9 @@ command_table:
     dd      n_color,  cmd_color,  d_color
     dd      n_colors, cmd_colors, d_colors
     dd      n_reboot, cmd_reboot, d_reboot
+    dd      n_ticks,  cmd_ticks,  d_ticks
+    dd      n_irqs,   cmd_irqs,   d_irqs
+    dd      n_kbmode, cmd_kbmode, d_kbmode
     dd      n_halt,   cmd_halt,   d_halt
     dd      0
 
@@ -801,6 +1119,9 @@ n_date:     db "date", 0
 n_color:    db "color", 0
 n_colors:   db "colors", 0
 n_reboot:   db "reboot", 0
+n_ticks:    db "ticks", 0
+n_irqs:     db "irqs", 0
+n_kbmode:   db "kbmode", 0
 n_halt:     db "halt", 0
 
 d_help:     db "List all commands", 0
@@ -812,6 +1133,9 @@ d_date:     db "Show the date and time from the RTC", 0
 d_color:    db "Set the text colour   (color a)", 0
 d_colors:   db "Show the colour palette", 0
 d_reboot:   db "Restart the machine", 0
+d_ticks:    db "Timer ticks and measured tick rate", 0
+d_irqs:     db "PIC mask and per-IRQ counters", 0
+d_kbmode:   db "Keyboard source   (kbmode irq|poll)", 0
 d_halt:     db "Stop the CPU", 0
 
 ; Prompt
@@ -848,6 +1172,17 @@ msg_colors_hint:    db "  Background number above, text colour below.", 10, 0
 msg_reboot:         db "  Rebooting...", 10, 0
 msg_halt:           db "  System halted. It is now safe to power off.", 10, 0
 caret_c:            db "^C", 0
+msg_measuring:      db "  measuring against the RTC (takes 1-2 s)...", 0
+msg_no_rtc:         db "  RTC seconds did not change; cannot measure", 10, 0
+msg_kbmode_usage:   db "  usage: kbmode [irq|poll]", 10, 0
+irq_header:         db "  Line      Vector  State      Count", 0
+s_irq:              db "IRQ ", 0
+s_enabled:          db "enabled", 0
+s_masked:           db "masked", 0
+s_irq7:             db "IRQ7: ", 0
+s_irq15:            db "   IRQ15: ", 0
+s_arg_irq:          db "irq", 0
+s_arg_poll:         db "poll", 0
 
 ; 'info' text
 k_os:       db "  OS", 0
@@ -856,11 +1191,26 @@ k_cpu:      db "  CPU", 0
 k_mem:      db "  Memory", 0
 k_stage:    db "  Stage 2", 0
 k_display:  db "  Display", 0
+k_ticks:    db "  Ticks", 0
+k_uptime:   db "  Uptime", 0
+k_timer:    db "  Timer", 0
+k_measured: db "  Measured", 0
+k_picmask:  db "  PIC mask", 0
+k_spurious: db "  Spurious", 0
+k_unhandled: db "  Unhandled", 0
+k_keyboard: db "  Keyboard", 0
 v_os:       db "Little Boot 0.2", 0
 v_mode:     db "32-bit protected mode, flat memory", 0
 v_mb:       db " MB", 0
 v_bytes:    db " bytes, loaded at 0x8000", 0
 v_display:  db "VGA text 80x25, 16 colours", 0
+v_seconds:  db " s", 0
+v_hz_div:   db " Hz (PIT divisor ", 0
+v_close_paren: db ")", 0
+v_per_rtc:  db " ticks per RTC second", 0
+v_kb_poll:  db "polling (driver reads port 0x60)", 0
+v_kb_irq:   db "interrupt-driven (IRQ1 ring buffer)", 0
+v_kb_dropped: db "  dropped: ", 0
 
 ; Shell state
 input_len:      dd 0

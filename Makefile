@@ -9,7 +9,7 @@ SIZE_INC = build/stage2_size.inc
 # Everything that ends up inside stage2.bin. If you add a new
 # %include to stage2.asm, add the file here too, otherwise
 # `make` will not notice when it changes.
-STAGE2_SRC = src/stage2.asm src/terminal.asm src/keyboard.asm src/shell.asm src/idt.asm
+STAGE2_SRC = src/stage2.asm src/terminal.asm src/keyboard.asm src/shell.asm src/idt.asm src/pic.asm src/irq.asm src/pit.asm
 
 .PHONY: all run debug clean
 
@@ -47,8 +47,11 @@ run: $(IMG)
 	$(EMU) -drive format=raw,file=$(IMG)
 
 # Same as `run`, but QEMU stops instead of rebooting when the CPU
-# triple-faults, and logs every exception to build/qemu.log. If you
+# triple-faults, and logs every interrupt to build/qemu.log. If you
 # ever see "Booting from Hard Disk..." in a loop again, use this.
+# NOTE: the 100 Hz timer shows up in the log as v=20 about every 10 ms,
+# so the log grows quickly. To find real faults, filter it:
+#   grep -E 'check_exception|Triple fault|v=0[0-9a-f] ' build/qemu.log
 debug: $(IMG)
 	$(EMU) -drive format=raw,file=$(IMG) -no-reboot -d int,cpu_reset -D build/qemu.log
 

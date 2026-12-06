@@ -80,9 +80,18 @@ protected_mode_entry:
     mov     esp, 0x90000
     cld     
 
+    ; --- interrupt bring-up: order matters ---------------------------
+    ;  1. IDT built (exceptions + IRQ gates 32-47) and loaded
+    ;  2. PIC remapped to 32-47, every IRQ masked
+    ;  3. PIT programmed, IRQ0 handler registered, IRQ0 unmasked
+    ;  Interrupts are still OFF (IF = 0 since the CLI at stage2 entry).
     call    idt_init
     call    pic_remap
+    call    pit_init
     call    terminal_init
+
+    ; IDT, PIC and every handler are ready: only now allow interrupts.
+    sti
     jmp     shell_main              ; never returns
 
 .halt:
@@ -96,5 +105,7 @@ protected_mode_entry:
 %include "src/shell.asm"
 %include "src/idt.asm"
 %include "src/pic.asm"
+%include "src/irq.asm"
+%include "src/pit.asm"
 
 stage2_end:
