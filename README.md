@@ -204,8 +204,8 @@ The goal is to incrementally develop this project into a minimal operating syste
 - [x] VGA text-mode terminal driver
 - [x] PS/2 keyboard driver (polled)
 - [x] Interrupt Descriptor Table (IDT) and exception handlers
-- [ ] PIC remapping and interrupt-driven keyboard
-- [ ] PIT timer and uptime
+- [x] PIC remapping and interrupt-driven keyboard
+- [x] PIT timer and uptime
 - [ ] Kernel entry point
 - [ ] C kernel
 - [ ] Memory management
