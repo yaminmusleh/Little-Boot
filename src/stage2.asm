@@ -22,7 +22,7 @@ start:
     ; Enable A20 (fast gate)
     in      al, 0x92
     or      al, 00000010b
-    and     al, 11111110b           ; never set bit 0: that resets the CPU
+    and     al, 11111110b  ; never set bit 0: that resets the CPU
     out     0x92, al
 
     lgdt    [gdt_descriptor]
@@ -32,7 +32,6 @@ start:
     mov     cr0, eax
 
     jmp     CODE_SEG:protected_mode_entry
-
 
 ; =====================================================================
 ;  Global Descriptor Table (flat 4 GB code + data)
@@ -85,13 +84,14 @@ protected_mode_entry:
     ;  2. PIC remapped to 32-47, every IRQ masked
     ;  3. PIT programmed, IRQ0 handler registered, IRQ0 unmasked
     ;  Interrupts are still OFF (IF = 0 since the CLI at stage2 entry).
+    
     call    idt_init
     call    pic_remap
     call    pit_init
     call    terminal_init
 
     ; IDT, PIC and every handler are ready: only now allow interrupts.
-    sti
+    sti     
     jmp     shell_main              ; never returns
 
 .halt:
