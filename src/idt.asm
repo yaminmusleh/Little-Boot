@@ -1,9 +1,9 @@
 ; =====================================================================
 ;  idt.asm - Interrupt Descriptor Table
 ;
-;  Vectors  0-31 : CPU exceptions   -> isr_unhandled (halts)
+;  Vectors  0-31 : CPU exceptions   -> exc_stub_N     (see exceptions.asm)
 ;  Vectors 32-47 : hardware IRQ0-15 -> irq_stub_N     (see irq.asm)
-;  Vectors 48-255: everything else  -> isr_unhandled (halts)
+;  Vectors 48-255: everything else  -> isr_unhandled  (panic screen)
 ; =====================================================================
 
 bits 32
@@ -43,9 +43,10 @@ idt_init:
     add edi, 8
     loop .fill_idt
 
-    ; Hardware IRQ gates at vectors 32-47 (irq.asm). CPU exception
-    ; vectors 0-31 are left on the default handler.
+    ; Hardware IRQ gates at vectors 32-47 (irq.asm), then the CPU
+    ; exception gates at vectors 0-31 (exceptions.asm).
     call irq_install_gates
+    call exception_install_gates
 
     lidt [idt_descriptor]
     ret
@@ -84,14 +85,16 @@ idt_set_gate:
     ret
 
 ; ------------------------------------------------------------
-; Default interrupt handler
+; Default interrupt handler (vectors 48-255)
+;   The CPU does not say which vector fired, so the panic screen is
+;   shown with the "unknown vector" marker. Vectors 48-255 never push
+;   an error code, so push the usual dummy.
 ; ------------------------------------------------------------
 
 isr_unhandled:
-    cli
-.halt:
-    hlt
-    jmp .halt
+    push dword 0                    ; dummy error code
+    push dword EX_VECTOR_UNKNOWN
+    jmp exception_common
 
 ; ------------------------------------------------------------
 ; IDT storage: 256 entries * 8 bytes = 2048 bytes
