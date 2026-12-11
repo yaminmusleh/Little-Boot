@@ -104,6 +104,7 @@ protected_mode_entry:
 %include "src/keyboard.asm"
 %include "src/shell.asm"
 %include "src/idt.asm"
+%include "src/exceptions.asm"
 %include "src/pic.asm"
 %include "src/irq.asm"
 %include "src/pit.asm"

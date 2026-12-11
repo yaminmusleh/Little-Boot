@@ -775,6 +775,94 @@ cmd_halt:
 
 
 ; ---------------------------------------------------------------------
+; cmd_crash - deliberately raise a CPU exception to test exceptions.asm
+;   crash div   #DE  divide by zero
+;   crash ud    #UD  invalid opcode (UD2)
+;   crash gp    #GP  load a selector beyond the GDT limit
+;   crash bp    #BP  INT3 (trap)
+;   crash of    #OF  INTO with OF set (trap)
+;   crash br    #BR  BOUND out of range
+;   crash nm    #NM  FPU instruction with CR0.TS set
+;   crash int   unexpected software interrupt (INT 0x80)
+;   None of them returns. EBX/ESI/EDI are loaded with recognisable
+;   values first so the register dump can be checked by eye.
+; ---------------------------------------------------------------------
+cmd_crash:
+    mov     esi, [arg_ptr]
+    cmp     byte [esi], 0
+    je      .usage
+    mov     ebx, crash_table
+.next:
+    mov     edi, [ebx]
+    test    edi, edi
+    jz      .usage
+    call    strcmp                  ; ESI = argument, EDI = name
+    je      .go
+    add     ebx, 8
+    jmp     .next
+.go:
+    mov     eax, [ebx + 4]          ; handler, picked before we overwrite EBX
+    mov     ebx, 0xCAFEBABE
+    mov     esi, 0x0BADF00D
+    mov     edi, 0xDEADBEEF
+    jmp     eax                     ; never returns
+.usage:
+    mov     bl, C_ERR
+    mov     esi, msg_crash_usage
+    call    print_color
+    ret
+
+crash_div:
+    xor     ecx, ecx
+    mov     eax, 1
+    xor     edx, edx
+    div     ecx
+crash_ud:
+    ud2
+crash_gp:
+    mov     ax, 0x28                ; GDT has 3 entries; index 5 is out of range
+    mov     ds, ax
+crash_bp:
+    int3
+crash_of:
+    mov     al, 0x7F
+    add     al, 1
+    into
+crash_br:
+    mov     eax, 100
+    bound   eax, [crash_bounds]
+crash_nm:
+    mov     eax, cr0
+    or      eax, 8                  ; CR0.TS
+    mov     cr0, eax
+    fnop
+crash_int:
+    int     0x80
+
+crash_bounds:   dd 0, 10            ; BOUND limits: 0..10
+
+crash_table:                        ; name, handler
+    dd      s_crash_div,  crash_div
+    dd      s_crash_ud,   crash_ud
+    dd      s_crash_gp,   crash_gp
+    dd      s_crash_bp,   crash_bp
+    dd      s_crash_of,   crash_of
+    dd      s_crash_br,   crash_br
+    dd      s_crash_nm,   crash_nm
+    dd      s_crash_int,  crash_int
+    dd      0
+
+s_crash_div:    db "div", 0
+s_crash_ud:     db "ud", 0
+s_crash_gp:     db "gp", 0
+s_crash_bp:     db "bp", 0
+s_crash_of:     db "of", 0
+s_crash_br:     db "br", 0
+s_crash_nm:     db "nm", 0
+s_crash_int:    db "int", 0
+
+
+; ---------------------------------------------------------------------
 ; cmd_ticks - PIT timer status, plus a measurement of the real tick rate
 ;   against the CMOS real-time clock (ticks counted during one RTC second)
 ; ---------------------------------------------------------------------
@@ -1108,6 +1196,7 @@ command_table:
     dd      n_irqs,   cmd_irqs,   d_irqs
     dd      n_kbmode, cmd_kbmode, d_kbmode
     dd      n_halt,   cmd_halt,   d_halt
+    dd      n_crash,  cmd_crash,  d_crash
     dd      0
 
 n_help:     db "help", 0
@@ -1123,6 +1212,7 @@ n_ticks:    db "ticks", 0
 n_irqs:     db "irqs", 0
 n_kbmode:   db "kbmode", 0
 n_halt:     db "halt", 0
+n_crash:    db "crash", 0
 
 d_help:     db "List all commands", 0
 d_clear:    db "Clear the screen", 0
@@ -1137,6 +1227,7 @@ d_ticks:    db "Timer ticks and measured tick rate", 0
 d_irqs:     db "PIC mask and per-IRQ counters", 0
 d_kbmode:   db "Keyboard source   (kbmode irq|poll)", 0
 d_halt:     db "Stop the CPU", 0
+d_crash:    db "Trigger a CPU exception   (crash gp)", 0
 
 ; Prompt
 prompt_name:    db "  littleboot ", 0
@@ -1175,6 +1266,7 @@ caret_c:            db "^C", 0
 msg_measuring:      db "  measuring against the RTC (takes 1-2 s)...", 0
 msg_no_rtc:         db "  RTC seconds did not change; cannot measure", 10, 0
 msg_kbmode_usage:   db "  usage: kbmode [irq|poll]", 10, 0
+msg_crash_usage:    db "  usage: crash <div|ud|gp|bp|of|br|nm|int>", 10, 0
 irq_header:         db "  Line      Vector  State      Count", 0
 s_irq:              db "IRQ ", 0
 s_enabled:          db "enabled", 0
