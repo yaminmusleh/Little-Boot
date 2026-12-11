@@ -236,7 +236,7 @@ little-boot/
 │   └── shell.asm            # Shell, line editor and commands
 ├── docs/
 │   ├── screenshot.png
-│   └── panic-gp.png
+│   └── screenshot2.png
 ├── build/                   # Generated binaries and disk images
 ├── Makefile                 # Build and run automation
 └── README.md
