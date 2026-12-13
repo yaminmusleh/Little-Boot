@@ -1,1 +1,0 @@
-STAGE2_SECTORS equ 32
