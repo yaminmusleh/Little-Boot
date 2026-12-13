@@ -489,7 +489,7 @@ print_2d:
 ;  Static data
 ; =====================================================================
 
-    %define TITLE_RIGHT  'v0.2 '
+    %define TITLE_RIGHT  'v0.3 '
     %strlen TITLE_RIGHT_LEN TITLE_RIGHT
     %define STATUS_RIGHT "'help' for commands "
     %strlen STATUS_RIGHT_LEN STATUS_RIGHT

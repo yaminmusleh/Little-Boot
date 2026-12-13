@@ -37,11 +37,21 @@
 ;  Faults point EIP AT the faulting instruction. Traps (INT3, INTO,
 ;  single-step, INT n) point EIP just AFTER it.
 ;
-;  KNOWN LIMIT: if the fault is caused by a bad stack (ESP unmapped or
-;  wild), the CPU cannot push the exception frame, escalates to #DF,
-;  cannot push that either, and triple-faults (QEMU resets; use
-;  `make debug`). Fixing that needs a task-gate #DF handler on its own
-;  stack (TSS). Not done yet.
+;  PANIC PATH
+;    exception_common      captures the frame (or df_task_entry builds one
+;                          from the saved TSS for a double fault, tss.asm)
+;    exception_panic       common entry: EBP = frame. Switches to the private
+;                          panic stack (PANIC_STACK_TOP) so a trashed kernel
+;                          stack cannot stop the report, then:
+;      1. exception_screen   page 1 (registers, flags, code bytes) - assembly
+;      2. ex_kernel_report   full report on COM1, if the C++ kernel is up
+;      3. exception_wait     R = reboot, TAB / 1 / 2 = switch page
+;    Page 2 (stack dump + backtrace with symbols) is drawn by the C++ kernel
+;    (panic_page.cpp). If the C++ side is not available, page 1 and the
+;    reboot key still work: nothing in 1 and 3 depends on it.
+;
+;  #DF (vector 8) is a task gate: the CPU switches to a fresh context and
+;  stack, so a double fault caused by a bad stack no longer triple-faults.
 ; =====================================================================
     bits    32
 
@@ -92,6 +102,9 @@ EX_C_HEADER         equ 0x4F                ; white on red (bg < 8: never blinks
 EX_C_FOOTER         equ 0x70                ; black on light grey
 
 SC_R                equ 0x13                ; scancode set 1: 'R' make code
+SC_TAB              equ 0x0F
+SC_1                equ 0x02
+SC_2                equ 0x03
 
 
 ; ---------------------------------------------------------------------
@@ -185,20 +198,70 @@ exception_common:
     lea     eax, [ebp + EXF_SIZE]           ; ESP at the moment of the fault
     mov     [ebp + EXF_ESP], eax
 
+    ; fall through
+
+; ---------------------------------------------------------------------
+; exception_panic - common panic entry. EBP = a complete ExceptionFrame
+;   (from exception_common above, or built by df_task_entry in tss.asm).
+; ---------------------------------------------------------------------
+exception_panic:
     cmp     dword [ex_active], 0            ; did the panic code itself fault?
-    jne     ex_nested
+    jne     ex_nested                       ; (stay on this stack: it holds the frame)
     mov     dword [ex_active], 1
 
-    call    exception_screen
+    mov     esp, PANIC_STACK_TOP            ; private stack: independent of whatever
+                                            ; state the faulting code left ESP in
+    call    exception_screen                ; page 1, assembly only
+    call    ex_kernel_report                ; COM1 report, C++ (skipped if not ready)
     jmp     exception_wait
 
 
 ; ---------------------------------------------------------------------
-; exception_wait - freeze with the screen showing; 'R' reboots
+; ex_kernel_report - hand the frame to the C++ kernel for the serial log.
+;   Does nothing until kmain() has published its hooks. cdecl; EBP is
+;   callee-saved so the frame pointer survives the call.
+; ---------------------------------------------------------------------
+ex_kernel_report:
+    cmp     dword [boot_info + BI_KERNEL_READY], 0
+    je      .skip
+    push    ebp                             ; arg: const ExceptionFrame*
+    call    [boot_info + BI_FN_CRASH_REPORT]
+    add     esp, 4
+.skip:
+    ret
+
+
+; ---------------------------------------------------------------------
+; ex_draw_page2 - panic page 2 (stack dump + backtrace), drawn by C++
+; ---------------------------------------------------------------------
+ex_draw_page2:
+    cmp     dword [boot_info + BI_KERNEL_READY], 0
+    je      .unavailable
+    push    ebp
+    call    [boot_info + BI_FN_PANIC_PAGE]
+    add     esp, 4
+    ret
+.unavailable:
+    call    ex_chrome
+    EX_AT   EX_ROW_NAME, 2
+    EX_ATTR C_WARN
+    mov     esi, s_no_kernel
+    call    ex_puts
+    EX_AT   EX_ROW_DESC, 2
+    EX_ATTR C_DEFAULT
+    mov     esi, s_no_kernel2
+    call    ex_puts
+    ret
+
+
+; ---------------------------------------------------------------------
+; exception_wait - freeze with the screen showing
+;   R = reboot, TAB = other page, 1 / 2 = page 1 / page 2.
 ;   IF is 0, so the keyboard is polled directly (port 0x60), whatever
 ;   mode the shell had selected.
 ; ---------------------------------------------------------------------
 exception_wait:
+    mov     dword [ex_page], 1
     mov     ecx, 16                         ; drop anything typed before the crash
 .drain:
     in      al, 0x64
@@ -216,9 +279,40 @@ exception_wait:
     in      al, 0x60
     test    ah, 0x20                        ; mouse byte: ignore
     jnz     .wait
-    cmp     al, SC_R                        ; make code only (releases have bit 7)
-    jne     .wait
+    cmp     al, SC_R                        ; make codes only (releases have bit 7)
+    je      ex_reboot
+    cmp     al, SC_TAB
+    je      .toggle
+    cmp     al, SC_1
+    je      .page1
+    cmp     al, SC_2
+    je      .page2
+    jmp     .wait
 
+.toggle:
+    mov     eax, 3
+    sub     eax, [ex_page]                  ; 1 <-> 2
+    jmp     .show
+.page1:
+    mov     eax, 1
+    jmp     .show
+.page2:
+    mov     eax, 2
+.show:
+    cmp     eax, [ex_page]
+    je      .wait
+    mov     [ex_page], eax
+    cmp     eax, 1
+    jne     .draw2
+    call    exception_screen
+    jmp     .wait
+.draw2:
+    call    ex_draw_page2
+    jmp     .wait
+
+
+; ex_reboot - pulse the CPU reset line; if that does nothing, force a triple fault
+ex_reboot:
     mov     ecx, 0x10000                    ; bounded wait for the controller
 .kbc:
     in      al, 0x64
@@ -240,7 +334,7 @@ ex_halt:
 
 ; ---------------------------------------------------------------------
 ; ex_nested - the panic code itself took an exception. Trust nothing:
-;   write one line straight into row 23 and stop.
+;   write one line straight into row 23, then wait for R (reboot only).
 ; ---------------------------------------------------------------------
 ex_nested:
     mov     edi, VGA_MEMORY + (VGA_HEIGHT - 2) * ROW_BYTES
@@ -268,7 +362,19 @@ ex_nested:
 .eip:
     mov     ebx, [ebp + EXF_EIP]
     call    ex_raw_hex
-    jmp     ex_halt
+
+.keys:                                      ; R still reboots
+    pause
+    in      al, 0x64
+    test    al, 1
+    jz      .keys
+    mov     ah, al
+    in      al, 0x60
+    test    ah, 0x20
+    jnz     .keys
+    cmp     al, SC_R
+    jne     .keys
+    jmp     ex_reboot
 
 ; ex_raw_hex - EBX = value, EDI = VGA cell; writes 8 digits (white on red)
 ex_raw_hex:
@@ -293,18 +399,10 @@ ex_raw_hex:
 ;  The panic screen
 ; =====================================================================
 
-; exception_screen - EBP = frame. Draws everything, returns.
-exception_screen:
+; ex_chrome - wipe the screen and draw the red header and grey footer bars
+ex_chrome:
     pushad
-
-    mov     dx, 0x3D4                       ; hide the hardware cursor
-    mov     al, 0x0A
-    out     dx, al
-    inc     dx
-    mov     al, 0x20
-    out     dx, al
-
-    cld                                     ; wipe the screen
+    cld
     mov     edi, VGA_MEMORY
     mov     ecx, VGA_WIDTH * VGA_HEIGHT
     mov     ax, 0x0720
@@ -318,6 +416,22 @@ exception_screen:
     mov     edi, VGA_MEMORY + (VGA_HEIGHT - 1) * ROW_BYTES
     mov     ah, EX_C_FOOTER
     call    draw_bar
+    popad
+    ret
+
+
+; exception_screen - EBP = frame. Draws page 1, returns.
+exception_screen:
+    pushad
+
+    mov     dx, 0x3D4                       ; hide the hardware cursor
+    mov     al, 0x0A
+    out     dx, al
+    inc     dx
+    mov     al, 0x20
+    out     dx, al
+
+    call    ex_chrome                       ; wipe + header + footer
 
     ; EBX = index into the name tables (32 = "unexpected interrupt")
     mov     ebx, [ebp + EXF_VECTOR]
@@ -399,10 +513,19 @@ exception_screen:
     call    ex_divider
     call    ex_code
 
+    ; one-line call trace on EX_ROW_MSG (C++; skipped if the kernel is not up)
+    cmp     dword [boot_info + BI_KERNEL_READY], 0
+    je      .no_strip
+    push    ebp
+    call    [boot_info + BI_FN_TRACE_STRIP]
+    add     esp, 4
+    jmp     .strip_done
+.no_strip:
     EX_AT   EX_ROW_MSG, 2
     EX_ATTR C_WARN
     mov     esi, s_fatal
     call    ex_puts
+.strip_done:
     EX_AT   EX_ROW_MSG + 1, 2
     EX_ATTR C_DIM
     mov     esi, s_frozen
@@ -832,9 +955,11 @@ ex_header:
     times   80 - ($ - ex_header) db ' '
 
 ex_footer:
-    db      ' R ', CH_VLINE, ' reboot the machine ', CH_VLINE
-    db      ' interrupts are disabled '
-    times   80 - ($ - ex_footer) db ' '
+    db      ' R ', CH_VLINE, ' reboot ', CH_VLINE
+    db      ' TAB/2 stack dump + backtrace ', CH_VLINE
+    db      ' interrupts off '
+    times   80 - 10 - ($ - ex_footer) db ' '
+    db      ' page 1/2 '
 
 s_vector:       db "VECTOR ", 0
 s_errcode:      db "ERROR CODE ", 0
@@ -850,7 +975,7 @@ s_eflags:       db "EFLAGS  ", 0
 s_iopl:         db "IOPL=", 0
 s_eip_sp:       db "EIP ", 0
 s_fatal:        db "This exception is fatal: the kernel cannot continue.", 0
-s_frozen:       db "Interrupts are off and the screen is frozen. Press R to restart.", 0
+s_frozen:       db "Interrupts are off. R = restart     TAB = stack dump + backtrace (page 2)", 0
 
 s_sel_zero:     db "Error code 0: no selector involved (privileged op, bad operand, null selector).", 0
 s_sel_lbl:      db "SELECTOR  ", 0
@@ -874,6 +999,8 @@ s_pf_addr:      db "FAULT ADDRESS (CR2)  ", 0
 
 s_nested:       db " NESTED EXCEPTION INSIDE THE PANIC HANDLER  vector=", 0
 s_nested_eip:   db "  eip=", 0
+s_no_kernel:    db "Page 2 is unavailable: the C++ kernel is not running.", 0
+s_no_kernel2:   db "(it publishes the stack/backtrace hooks in kmain(); press 1 for page 1, R to restart)", 0
 
 ; Exception names and one-line descriptions, vectors 0-31, then entry 32
 ; for "unexpected interrupt" (isr_unhandled).
@@ -935,6 +1062,7 @@ ex_desc_table:
 ; Panic-screen state (private: nothing outside this file touches it)
 align 4
 ex_active:      dd 0                    ; 1 once the panic screen has started
+ex_page:        dd 1                    ; page currently on screen (1 or 2)
 ex_row:         dd 0
 ex_col:         dd 0
 ex_attr:        db C_DEFAULT

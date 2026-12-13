@@ -495,6 +495,52 @@ cmd_info:
     call    info_value
     call    print_newline
 
+    mov     esi, k_kernel
+    call    info_key
+    cmp     dword [boot_info + BI_KERNEL_READY], 0
+    jne     .kernel_up
+    mov     bl, C_ERR
+    mov     esi, v_kernel_down
+    call    print_color
+    jmp     .kernel_done
+.kernel_up:
+    mov     esi, v_kernel_up
+    call    info_value
+.kernel_done:
+    call    print_newline
+
+    mov     esi, k_serial
+    call    info_key
+    cmp     dword [boot_info + BI_SERIAL_READY], 0
+    jne     .serial_up
+    mov     bl, C_DIM
+    mov     esi, v_serial_none
+    call    print_color
+    jmp     .serial_done
+.serial_up:
+    mov     esi, v_serial_up
+    call    info_value
+.serial_done:
+    call    print_newline
+
+    mov     esi, k_symbols
+    call    info_key
+    cmp     dword [SYMTAB_BASE], 0x5953424C     ; 'LBSY'
+    jne     .no_syms
+    mov     bl, C_WHITE
+    mov     [terminal_color], bl
+    mov     eax, [SYMTAB_BASE + 4]
+    call    print_dec
+    mov     esi, v_syms
+    call    info_value
+    jmp     .syms_done
+.no_syms:
+    mov     bl, C_DIM
+    mov     esi, v_serial_none
+    call    print_color
+.syms_done:
+    call    print_newline
+
     call    print_newline
     mov     al, [terminal_default]
     call    terminal_set_color
@@ -784,7 +830,10 @@ cmd_halt:
 ;   crash br    #BR  BOUND out of range
 ;   crash nm    #NM  FPU instruction with CR0.TS set
 ;   crash int   unexpected software interrupt (INT 0x80)
-;   None of them returns. EBX/ESI/EDI are loaded with recognisable
+;   crash deep  #UD three assembly calls deep (backtrace demo)
+;   crash cpp   #DE three C++ calls deep (frame-pointer backtrace demo)
+;   crash df    #DF: corrupt the #GP gate, then raise a #GP (task-gate demo)
+;   None of them returns (except 'crash cpp' when the C++ kernel is not up). EBX/ESI/EDI are loaded with recognisable
 ;   values first so the register dump can be checked by eye.
 ; ---------------------------------------------------------------------
 cmd_crash:
@@ -839,6 +888,43 @@ crash_nm:
 crash_int:
     int     0x80
 
+; --- backtrace demo: crash_deep -> a -> b -> c, UD2 in c ----------------
+crash_deep:
+    call    crash_deep_a
+    ret                             ; (never reached)
+crash_deep_a:
+    call    crash_deep_b
+    ret
+crash_deep_b:
+    call    crash_deep_c
+    ret
+crash_deep_c:
+    ud2
+
+; --- C++ backtrace demo: kernel_crash_test() -> 3 nested calls -> #DE ---
+crash_cpp:
+    cmp     dword [boot_info + BI_KERNEL_READY], 0
+    je      .no_kernel
+    push    dword 0                 ; kind
+    call    [boot_info + BI_FN_CRASH_TEST]
+    add     esp, 4                  ; (not reached)
+    ret
+.no_kernel:
+    mov     bl, C_ERR
+    mov     esi, msg_no_kernel
+    call    print_color
+    ret
+
+; --- #DF demo -------------------------------------------------------------
+;   1. point the #GP gate (vector 13) at a selector beyond the GDT limit
+;   2. raise a #GP (load a bad selector)
+;   The CPU cannot deliver the #GP (the gate is broken -> a second #GP),
+;   and #GP during #GP is a double fault: delivered through the task gate.
+crash_df:
+    mov     word [idt_start + 13 * 8 + 2], 0x28     ; gate selector 0x28: out of range
+    mov     ax, 0x38
+    mov     ds, ax                                  ; #GP -> delivery fails -> #DF
+
 crash_bounds:   dd 0, 10            ; BOUND limits: 0..10
 
 crash_table:                        ; name, handler
@@ -850,6 +936,9 @@ crash_table:                        ; name, handler
     dd      s_crash_br,   crash_br
     dd      s_crash_nm,   crash_nm
     dd      s_crash_int,  crash_int
+    dd      s_crash_deep, crash_deep
+    dd      s_crash_cpp,  crash_cpp
+    dd      s_crash_df,   crash_df
     dd      0
 
 s_crash_div:    db "div", 0
@@ -860,6 +949,38 @@ s_crash_of:     db "of", 0
 s_crash_br:     db "br", 0
 s_crash_nm:     db "nm", 0
 s_crash_int:    db "int", 0
+s_crash_deep:   db "deep", 0
+s_crash_cpp:    db "cpp", 0
+s_crash_df:     db "df", 0
+
+
+; ---------------------------------------------------------------------
+; cmd_slog - send the argument to the serial port through the C++ kernel
+;   slog hello    ->  "[shell] hello" on COM1 (QEMU: -serial stdio)
+; ---------------------------------------------------------------------
+cmd_slog:
+    pushad
+    mov     esi, [arg_ptr]
+    cmp     byte [esi], 0
+    je      .usage
+    cmp     dword [boot_info + BI_SERIAL_READY], 0
+    je      .none
+    push    esi                     ; cdecl: kernel_serial_log(const char*)
+    call    [boot_info + BI_FN_SERIAL_LOG]
+    add     esp, 4
+    jmp     .done
+.usage:
+    mov     bl, C_ERR
+    mov     esi, msg_slog_usage
+    call    print_color
+    jmp     .done
+.none:
+    mov     bl, C_ERR
+    mov     esi, msg_slog_none
+    call    print_color
+.done:
+    popad
+    ret
 
 
 ; ---------------------------------------------------------------------
@@ -1197,6 +1318,7 @@ command_table:
     dd      n_kbmode, cmd_kbmode, d_kbmode
     dd      n_halt,   cmd_halt,   d_halt
     dd      n_crash,  cmd_crash,  d_crash
+    dd      n_slog,   cmd_slog,   d_slog
     dd      0
 
 n_help:     db "help", 0
@@ -1213,6 +1335,7 @@ n_irqs:     db "irqs", 0
 n_kbmode:   db "kbmode", 0
 n_halt:     db "halt", 0
 n_crash:    db "crash", 0
+n_slog:     db "slog", 0
 
 d_help:     db "List all commands", 0
 d_clear:    db "Clear the screen", 0
@@ -1228,6 +1351,7 @@ d_irqs:     db "PIC mask and per-IRQ counters", 0
 d_kbmode:   db "Keyboard source   (kbmode irq|poll)", 0
 d_halt:     db "Stop the CPU", 0
 d_crash:    db "Trigger a CPU exception   (crash gp)", 0
+d_slog:     db "Write a line to the serial port   (slog hi)", 0
 
 ; Prompt
 prompt_name:    db "  littleboot ", 0
@@ -1266,7 +1390,10 @@ caret_c:            db "^C", 0
 msg_measuring:      db "  measuring against the RTC (takes 1-2 s)...", 0
 msg_no_rtc:         db "  RTC seconds did not change; cannot measure", 10, 0
 msg_kbmode_usage:   db "  usage: kbmode [irq|poll]", 10, 0
-msg_crash_usage:    db "  usage: crash <div|ud|gp|bp|of|br|nm|int>", 10, 0
+msg_crash_usage:    db "  usage: crash <div|ud|gp|bp|of|br|nm|int|deep|cpp|df>", 10, 0
+msg_no_kernel:      db "  the C++ kernel is not running", 10, 0
+msg_slog_usage:     db "  usage: slog <text>      (writes a line to COM1)", 10, 0
+msg_slog_none:      db "  serial port COM1 is not available", 10, 0
 irq_header:         db "  Line      Vector  State      Count", 0
 s_irq:              db "IRQ ", 0
 s_enabled:          db "enabled", 0
@@ -1283,6 +1410,9 @@ k_cpu:      db "  CPU", 0
 k_mem:      db "  Memory", 0
 k_stage:    db "  Stage 2", 0
 k_display:  db "  Display", 0
+k_kernel:   db "  C++ kernel", 0
+k_serial:   db "  Serial", 0
+k_symbols:  db "  Symbols", 0
 k_ticks:    db "  Ticks", 0
 k_uptime:   db "  Uptime", 0
 k_timer:    db "  Timer", 0
@@ -1291,11 +1421,16 @@ k_picmask:  db "  PIC mask", 0
 k_spurious: db "  Spurious", 0
 k_unhandled: db "  Unhandled", 0
 k_keyboard: db "  Keyboard", 0
-v_os:       db "Little Boot 0.2", 0
+v_os:       db "Little Boot 0.3", 0
 v_mode:     db "32-bit protected mode, flat memory", 0
 v_mb:       db " MB", 0
 v_bytes:    db " bytes, loaded at 0x8000", 0
 v_display:  db "VGA text 80x25, 16 colours", 0
+v_kernel_up:   db "running (entry at 0x00020000)", 0
+v_kernel_down: db "not running", 0
+v_serial_up:   db "COM1 115200 8N1 (polled)", 0
+v_serial_none: db "not available", 0
+v_syms:        db " entries (for backtraces)", 0
 v_seconds:  db " s", 0
 v_hz_div:   db " Hz (PIT divisor ", 0
 v_close_paren: db ")", 0

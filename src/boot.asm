@@ -1,7 +1,9 @@
     bits    16
     org     0x7C00
 
-%include "build/stage2_size.inc"
+; PAYLOAD_SECTORS = everything after sector 0: stage 2, the C++ kernel and
+; the symbol table, padded as laid out by the Makefile (build/payload_size.inc).
+%include "build/payload_size.inc"
 
 start:
     cli     
@@ -26,8 +28,11 @@ start:
     mov     [max_head], dh
 
     ; Initialize loader variables
-    mov     word [remaining], STAGE2_SECTORS
-    mov     word [destination], 0x8000
+    ; The payload can be bigger than 64 KB, so the load address is kept as a
+    ; SEGMENT (advanced by 0x20 = 512 bytes per sector, offset always 0)
+    ; instead of an offset that would wrap at 0x10000.
+    mov     word [remaining], PAYLOAD_SECTORS
+    mov     word [dest_seg], 0x0800         ; 0x0800:0000 = linear 0x8000
 
     mov     byte [current_sector], 2
     mov     byte [current_head], 0
@@ -37,10 +42,10 @@ read_next:
     mov     byte [retries], 3
 
 read_attempt:
-    ; Read one sector into ES:BX
-    xor     ax, ax
+    ; Read one sector into ES:BX (BX = 0, ES walks forward)
+    mov     ax, [dest_seg]
     mov     es, ax
-    mov     bx, [destination]
+    xor     bx, bx
 
     mov     ah, 0x02
     mov     al, 1
@@ -62,8 +67,8 @@ read_attempt:
     jmp     read_attempt
 
 read_success:
-    ; Advance destination by 512 bytes
-    add     word [destination], 512
+    ; Advance destination by 512 bytes (= 0x20 paragraphs)
+    add     word [dest_seg], 0x20
 
     ; One fewer sector remains
     dec     word [remaining]
@@ -130,7 +135,7 @@ retries:
 
 remaining:
     dw      0
-destination:
+dest_seg:
     dw      0
 
 error_msg:

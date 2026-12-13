@@ -2,6 +2,7 @@
 ;  idt.asm - Interrupt Descriptor Table
 ;
 ;  Vectors  0-31 : CPU exceptions   -> exc_stub_N     (see exceptions.asm)
+;                  (vector 8, #DF, is a task gate -> tss.asm)
 ;  Vectors 32-47 : hardware IRQ0-15 -> irq_stub_N     (see irq.asm)
 ;  Vectors 48-255: everything else  -> isr_unhandled  (panic screen)
 ; =====================================================================
@@ -47,6 +48,7 @@ idt_init:
     ; exception gates at vectors 0-31 (exceptions.asm).
     call irq_install_gates
     call exception_install_gates
+    call tss_install_df_gate        ; vector 8 becomes a task gate (tss.asm)
 
     lidt [idt_descriptor]
     ret

@@ -1,3 +1,6 @@
+; Symbol map for the backtrace symbol table (tools/mksyms.py reads it).
+[map symbols build/stage2.map]
+
 STAGE2_ORG  equ 0x8000
 CODE_SEG    equ 0x08
 DATA_SEG    equ 0x10
@@ -57,6 +60,27 @@ gdt_data:
     db      11001111b
     db      0
 
+; Two 32-bit TSS descriptors (selectors 0x18 and 0x20). The base addresses are
+; filled in at run time by tss_init (tss.asm); everything else is fixed.
+;   limit 0x67 = a 104-byte TSS, byte granularity, access 0x89 = present,
+;   ring 0, "32-bit TSS (available)".
+; Selector 0x28 and up is therefore still outside the GDT ('crash gp' relies on it).
+gdt_tss_main:
+    dw      0x0067
+    dw      0                       ; base 0-15   (patched)
+    db      0                       ; base 16-23  (patched)
+    db      10001001b
+    db      0
+    db      0                       ; base 24-31  (patched)
+
+gdt_tss_df:
+    dw      0x0067
+    dw      0
+    db      0
+    db      10001001b
+    db      0
+    db      0
+
 gdt_end:
 
 gdt_descriptor:
@@ -76,30 +100,17 @@ protected_mode_entry:
     mov     fs, ax
     mov     gs, ax
     mov     ss, ax
-    mov     esp, 0x90000
+    mov     esp, STACK_TOP
     cld     
 
-    ; --- interrupt bring-up: order matters ---------------------------
-    ;  1. IDT built (exceptions + IRQ gates 32-47) and loaded
-    ;  2. PIC remapped to 32-47, every IRQ masked
-    ;  3. PIT programmed, IRQ0 handler registered, IRQ0 unmasked
-    ;  Interrupts are still OFF (IF = 0 since the CLI at stage2 entry).
-    
-    call    idt_init
-    call    pic_remap
-    call    pit_init
-    call    terminal_init
-
-    ; IDT, PIC and every handler are ready: only now allow interrupts.
-    sti     
-    jmp     shell_main              ; never returns
-
-.halt:
-    cli     
-    hlt     
-    jmp     .halt
+    ; Everything from here on is the kernel: entry.asm brings up the TSS,
+    ; IDT, PIC, PIT and terminal, then calls the C++ kernel (kmain), which
+    ; starts the shell. Interrupts are still OFF (IF = 0 since the CLI above).
+    jmp     kernel_entry            ; never returns
 
 
+%include "src/entry.asm"
+%include "src/tss.asm"
 %include "src/terminal.asm"
 %include "src/keyboard.asm"
 %include "src/shell.asm"
